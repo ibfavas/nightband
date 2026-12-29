@@ -29,7 +29,7 @@ export async function loadRadio() {
     scene.name = 'glb'
     return scene
   } catch (error) {
-    console.warn('NightBand using procedural fallback.', error)
+    if (import.meta.env.DEV) console.warn('NightBand using procedural fallback.', error)
     return fallback()
   } finally {
     decoder.dispose()

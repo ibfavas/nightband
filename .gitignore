@@ -1,5 +1,40 @@
+# Dependencies and build outputs
 node_modules/
 dist/
-*.blend[0-9]*
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Secrets, logs and local tools
+.env*
 *.log
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Blender and Python caches
+*.blend1
+*.blend[0-9]*
+__pycache__/
+*.py[cod]
+
+# Local planning and assistant workspaces
+/.agents/
+/.codex/
+/.aws/
+/.planning/
+/.scratch/
+/plans/
+/prompts/
+/scratch/
+/tmp/
+/[Pp][Ll][Aa][Nn]*.md
+/[Pp][Rr][Oo][Mm][Pp][Tt]*.md
+/[Ss][Cc][Rr][Aa][Tt][Cc][Hh]*.md
+*.local.md
+*.prompt.*
+*.scratch.*
