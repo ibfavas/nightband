@@ -131,6 +131,9 @@ function printedDial() {
 
 export function glassSheen() {
   const c = surface(512, 128)
+  // Emissive maps read RGB only. Composite onto black to retain the soft edges.
+  c.fillStyle = '#000'
+  c.fillRect(0, 0, 512, 128)
   const sheen = c.createLinearGradient(0, 0, 438, 182)
   for (const [stop, value] of [
     [0, 0],

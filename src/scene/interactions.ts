@@ -164,13 +164,20 @@ export function interactions(
       event.stopImmediatePropagation()
       const key = wheel.key
       wheel.velocity = 0
-      setKnob(key, state[key] - Math.sign(event.deltaY) * (key === 'Tuning' ? 0.05 : 0.025))
+      const pixels = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 32)
+      const steps = Math.sign(pixels) * Math.min(4, Math.abs(pixels) / 80)
+      setKnob(key, state[key] - steps * 0.01)
       tip(event, hit)
     },
     { ...options, passive: false },
   )
 
   return {
+    stepTuning(direction: number) {
+      const wheel = wheels.find((w) => w.key === 'Tuning')!
+      wheel.velocity = 0
+      setKnob('Tuning', (Math.round(state.Tuning * 100) + direction) / 100)
+    },
     tick(dt: number) {
       let moving = false
       for (const w of wheels) {

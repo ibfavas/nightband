@@ -250,6 +250,7 @@ export async function setupScene(
   canvas.dataset.model = root.name
   return {
     preset,
+    stepTuning: controls.stepTuning,
     dispose() {
       renderer.setAnimationLoop(null)
       abort.abort()

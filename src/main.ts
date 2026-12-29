@@ -11,6 +11,9 @@ const station = document.querySelector('#station')!
 const status = document.querySelector<HTMLElement>('#status')!
 const power = document.querySelector<HTMLButtonElement>('#power')!
 const record = document.querySelector<HTMLButtonElement>('#record')!
+const sleep = document.querySelector<HTMLSelectElement>('#sleep')!
+const sleepLabel = document.querySelector<HTMLElement>('.sleep span')!
+let sleepTimer: number | undefined
 const share = document.querySelector<HTMLButtonElement>('#share')!
 const inputs = document.querySelector('#keyboard')!
 const views = document.querySelectorAll<HTMLButtonElement>('nav button')
@@ -76,6 +79,7 @@ function toggle(key: Toggle) {
     // A shared, powered preset still needs one gesture before its sound may start.
     unlock(key)
     state[key] = key === 'Power' && locked ? true : !state[key]
+    if (key === 'Power') resetSleep()
     audio!.sync()
     changed()
   } catch {
@@ -92,6 +96,49 @@ function read() {
   }
   return result
 }
+function resetSleep() {
+  clearTimeout(sleepTimer)
+  sleepTimer = undefined
+  sleep.value = '0'
+  sleepLabel.textContent = 'Sleep'
+  audio?.sleep(0)
+}
+
+sleep.onchange = () => {
+  const minutes = Number(sleep.value)
+  sleep.blur()
+  if (!minutes) {
+    resetSleep()
+    return
+  }
+  if (!audio || !state.Power) toggle('Power')
+  if (!audio) return resetSleep()
+  clearTimeout(sleepTimer)
+  sleep.value = String(minutes)
+  sleepLabel.textContent = minutes + 'm'
+  audio.sleep(minutes * 60)
+  sleepTimer = window.setTimeout(() => {
+    state.Power = false
+    audio?.sync()
+    sleep.value = '0'
+    sleepLabel.textContent = 'Sleep'
+    sleepTimer = undefined
+    changed()
+  }, minutes * 60000)
+}
+
+window.addEventListener('keydown', (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open]')) return
+  const focus = document.activeElement
+  if (focus?.matches('select, input, [contenteditable]')) return
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault()
+    scene?.stepTuning(event.key === 'ArrowRight' ? 1 : -1)
+  } else if (event.code === 'Space' && !focus?.matches('button:focus-visible')) {
+    event.preventDefault()
+    if (!event.repeat) toggle('Power')
+  }
+})
 power.onclick = () => toggle('Power')
 share.onclick = async () => {
   saveState(state)
@@ -153,6 +200,7 @@ views.forEach((button, i) => {
 window.addEventListener('hashchange', () => {
   clearTimeout(hashTimer)
   Object.assign(state, readState())
+  resetSleep()
   reflect()
   audio?.sync()
 })
@@ -171,6 +219,7 @@ setupScene(canvas, state, toggle, changed, read)
   })
 window.addEventListener('pagehide', (event) => {
   if (!event.persisted) {
+    clearTimeout(sleepTimer)
     scene?.dispose()
     audio?.dispose()
   }

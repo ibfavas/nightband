@@ -1,6 +1,8 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source(none);
 @import '@fontsource-variable/manrope';
 @import '@fontsource/ibm-plex-mono/latin-500.css';
+@source '../index.html';
+@source './';
 
 :root {
   color-scheme: dark;
@@ -40,7 +42,8 @@ h1 {
   padding-left: 20px;
   margin-left: 8px;
 }
-button {
+button,
+.sleep {
   pointer-events: auto;
   cursor: pointer;
   display: inline-flex;
@@ -65,7 +68,8 @@ input:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 4px;
 }
-button svg {
+button svg,
+.sleep svg {
   height: 18px;
   width: 18px;
   stroke: currentColor;
@@ -86,6 +90,25 @@ dialog,
 .outline-btn {
   padding: 0 19px;
   min-height: 42px;
+}
+.sleep {
+  position: relative;
+}
+.sleep select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.sleep:focus-within {
+  outline: 2px solid var(--amber);
+  outline-offset: 3px;
+}
+.sleep:has(option:checked:not([value='0'])) {
+  color: var(--amber);
+  border-color: #ffb5678a;
 }
 .record-dot {
   width: 9px;
@@ -246,6 +269,11 @@ dialog input {
     width: 42px;
     padding: 0;
   }
+  .actions {
+    gap: 6px;
+  }
+  .sleep:has(option[value='0']:checked) span,
+  .sleep:has(option:checked:not([value='0'])) svg,
   .action-name {
     display: none;
   }
@@ -321,6 +349,14 @@ dialog input {
   }
   footer nav {
     width: auto;
+  }
+}
+@media (max-width: 360px) {
+  .actions:has(#record[aria-pressed='true']) {
+    gap: 4px;
+  }
+  .brand:has(+ .actions #record[aria-pressed='true']) img {
+    display: none;
   }
 }
 @media (max-width: 390px) {

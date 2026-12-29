@@ -31,12 +31,15 @@ export class DspEngine {
   private readonly mono = this.gain(this.low, 0)
   private readonly tube = this.ctx.createWaveShaper()
   private readonly power = this.gain(this.tube, 0)
-  private readonly volume = this.gain(this.power, 0)
+  private readonly sleepGain = this.gain(this.power, 1)
+  private readonly volume = this.gain(this.sleepGain, 0)
   private readonly analyser = this.ctx.createAnalyser()
   private readonly limiter = this.ctx.createDynamicsCompressor()
   private readonly capture = this.ctx.createMediaStreamDestination()
   private readonly sweep = this.oscillator('sine', 390)
   private readonly whistle = this.gain(this.sweep, 0)
+  private readonly chime = this.ctx.createGain()
+  private readonly thunder = this.ctx.createGain()
   private readonly friction = this.ctx.createGain()
   private readonly samples = new Float32Array(1024)
   private readonly clickNoise = this.noise('white', 0.06)
@@ -154,6 +157,8 @@ export class DspEngine {
     ).connect(syllables.gain)
     syllables.connect(receiver)
 
+    this.hiddenSignals()
+
     // Explicit single-channel mixing averages L and R before the cabinet resonance reaches the tube.
     this.mono.channelCountMode = 'explicit'
     this.mono.channelCount = 1
@@ -177,6 +182,36 @@ export class DspEngine {
     this.sync()
     // Keep reception drifting while the tab is hidden and RAF is suspended.
     this.timer = window.setInterval(() => this.sync(), 100)
+  }
+
+  private hiddenSignals() {
+    this.chime.gain.value = this.thunder.gain.value = 0
+    this.chime.connect(this.mix)
+    this.thunder.connect(this.mix)
+    const phrase = [659.26, 493.88, 587.33, 493.88, 739.99]
+    this.loop(
+      this.buffer(5.4, (t) => {
+        const hz = phrase[Math.floor(t / 0.58)]
+        if (!hz) return 0
+        const time = t % 0.58
+        const phase = 2 * Math.PI * hz * time
+        const strike = clamp(time * 180) * Math.exp(-time * 7) * clamp((0.58 - time) * 30)
+        return strike * (Math.sin(phase) + 0.24 * Math.sin(phase * 2.003))
+      }),
+    ).connect(this.chime)
+
+    const storm = this.filter(this.loop(this.noise('brown', 8.3)), 'lowpass', 179, 1.1)
+    const roll = this.gain(storm, 0)
+    this.loop(
+      this.buffer(10.7, (t) => {
+        const swell = (start: number, decay: number) => {
+          const elapsed = Math.max(0, t - start)
+          return (1 - Math.exp(-elapsed * 12)) * Math.exp(-elapsed * decay)
+        }
+        return (swell(0, 0.84) + 0.8 * swell(0.72, 0.75) + 0.6 * swell(2.3, 0.6)) * clamp(10.7 - t)
+      }),
+    ).connect(roll.gain)
+    roll.connect(this.thunder)
   }
 
   private gain(input: AudioNode, level: number) {
@@ -260,6 +295,18 @@ export class DspEngine {
     return this.ctx.resume()
   }
 
+  // Schedule the fade on the audio clock so background tabs can still fall silent.
+  sleep(seconds: number) {
+    const gain = this.sleepGain.gain
+    const now = this.ctx.currentTime
+    gain.cancelScheduledValues(now)
+    target(gain, 1, now, 0.08)
+    if (seconds > 0) {
+      const fade = Math.min(seconds, 10)
+      target(gain, 0, now + seconds - fade, fade / 8)
+    }
+  }
+
   sync() {
     const state = this.state
     const before = this.previous
@@ -290,6 +337,11 @@ export class DspEngine {
       const speed = Number.isNaN(this.lastFrequency)
         ? 0
         : Math.abs(frequency - this.lastFrequency) / Math.max(0.01, now - this.lastTime)
+      const bell = Math.exp(-(((frequency - 11.11) / 0.026) ** 2))
+      const storm = Math.exp(-(((frequency - 4.85) / 0.055) ** 2))
+      target(this.chime.gain, 0.076 * bell, now)
+      target(this.thunder.gain, 0.86 * storm, now)
+      const background = 1 - 0.55 * Math.max(bell, storm)
       let reception = 0
       const levels = stations.map(({ mhz }) => {
         const d = Math.abs(mhz - frequency)
@@ -299,7 +351,7 @@ export class DspEngine {
       })
       levels.forEach((level, i) => {
         const staticBed = i === 5 ? (1 - reception) * 0.52 + 0.013 : 0
-        target(this.channels[i].gain, level + staticBed, now, 0.06)
+        target(this.channels[i].gain, (level + staticBed) * background, now, 0.06)
       })
       target(this.sweep.frequency, 205 + clamp(speed * 80, 0, 1800), now, 0.025)
       this.whistle.gain.cancelScheduledValues(now)

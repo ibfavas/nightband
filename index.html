@@ -26,7 +26,19 @@
             <h1>NightBand</h1>
             <span class="edition hidden md:block">Ghost Radio</span>
           </div>
-          <div class="flex items-center gap-2.5">
+          <div class="actions flex items-center gap-2.5">
+            <label class="sleep outline-btn" title="Sleep timer">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20.7 14.2A9 9 0 0 1 9.8 3.3a9 9 0 1 0 10.9 10.9Z" />
+              </svg>
+              <span>Sleep</span>
+              <select id="sleep" aria-label="Sleep timer">
+                <option value="0">Off</option>
+                <option value="15">15m</option>
+                <option value="30">30m</option>
+                <option value="60">60m</option>
+              </select>
+            </label>
             <button
               id="record"
               class="outline-btn"
