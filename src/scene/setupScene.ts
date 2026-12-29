@@ -7,7 +7,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { clamp, type RadioState, type Toggle } from '../state'
 import { studio, disposeTree } from './studio'
-import { dialCanvas } from './dialCanvas'
+import { dialCanvas, glassSheen } from './dialCanvas'
 import { interactions } from './interactions'
 import { loadRadio } from './loadRadio'
 
@@ -88,6 +88,9 @@ export async function setupScene(
     opacity: 0.12,
     depthWrite: false,
     color: 0x54402b,
+    emissive: 0xffe6c6,
+    emissiveMap: glassSheen(),
+    emissiveIntensity: 0.42,
     roughness: 0.23,
     clearcoat: 0.96,
     clearcoatRoughness: 0.14,
@@ -95,7 +98,7 @@ export async function setupScene(
     envMapIntensity: 1.5,
   })
   const lamp = root.getObjectByName('Pilot_Lamp') as T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>
-  lamp.material.emissive.set(0xff5709)
+  lamp.material.color.set(0x941707)
   const needle = root.getObjectByName('Needle_VU')!
   const tubes = [-0.044, 0.224].map((x) => {
     const light = new T.PointLight('#ff9c42', 0, 0.095, 1.7)
@@ -209,11 +212,17 @@ export async function setupScene(
     dirty = false
     prevFrequency = frequency
     offset.lerp(parallax, 1 - Math.exp(-dt * 4))
-    warmth = clamp(warmth + dt * (powered ? 1 / 1.2 : -3.2))
-    const warm = warmth * warmth * (3 - 2 * warmth) * (1 - 0.13 * Math.sin(warmth * 32) ** 2 * (1 - warmth))
-    for (const light of tubes) light.intensity = warm * 0.0026
-    lamp.material.emissiveIntensity = 0.1 + 4.8 * warm
-    draw(frequency, warm, signal, now / 1000)
+    warmth = clamp(warmth + dt * (powered ? 1 / 1.2 : -2))
+    const warm = warmth * warmth * (3 - 2 * warmth)
+    const cooling = powered ? 0 : 1 - warm
+    const flicker = powered ? 1 - 0.22 * Math.sin(warmth * 39) ** 2 * Math.sin(warmth * Math.PI) : 1
+    for (const light of tubes) {
+      light.color.setRGB(1, 0.332 * (1 - cooling) ** 2, 0.055 * (1 - cooling) ** 4)
+      light.intensity = warm * 0.0026
+    }
+    lamp.material.emissive.setRGB(1, 0.054 * (1 - cooling), 0.002)
+    lamp.material.emissiveIntensity = 0.06 + 4.8 * warm * flicker
+    draw(frequency, warm, cooling, signal, now / 1000)
     envelope = T.MathUtils.damp(envelope, rms, rms > envelope ? 25 : 5, dt)
     const db = 20 * Math.log10(Math.max(envelope, 0.00001) / 0.103)
     const angle = db < 0 ? -58 + 72 * Math.pow(clamp((db + 25) / 25), 2.1) : 14 + 43 * clamp(db / 4)

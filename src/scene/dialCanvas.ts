@@ -129,6 +129,27 @@ function printedDial() {
   return c.canvas
 }
 
+export function glassSheen() {
+  const c = surface(512, 128)
+  const sheen = c.createLinearGradient(0, 0, 438, 182)
+  for (const [stop, value] of [
+    [0, 0],
+    [0.26, 0],
+    [0.39, 0.52],
+    [0.42, 0.18],
+    [0.46, 0.32],
+    [0.59, 0],
+    [1, 0],
+  ]) {
+    sheen.addColorStop(stop, `rgba(255, 235, 205, ${value})`)
+  }
+  c.fillStyle = sheen
+  c.fillRect(0, 0, 512, 128)
+  const map = new T.CanvasTexture(c.canvas)
+  map.colorSpace = T.SRGBColorSpace
+  return map
+}
+
 export function dialCanvas(root: T.Object3D) {
   const printed = printedDial()
   const c = surface(1800, 468)
@@ -136,10 +157,18 @@ export function dialCanvas(root: T.Object3D) {
   const meter = display(root, 'VU_Backplate', meterFace())
   let lastDraw = -Infinity,
     previous = NaN
-  return (frequency: number, warm: number, signal: Float32Array | undefined, now: number) => {
+  return (
+    frequency: number,
+    warm: number,
+    cooling: number,
+    signal: Float32Array | undefined,
+    now: number,
+  ) => {
     // The cold scale catches the room lamp. Filaments light the printing from behind.
-    dial.color.setScalar(0.91 + warm * 1.15)
-    meter.color.setScalar(0.66 + warm * 0.72)
+    const green = warm * (1 - cooling) ** 2
+    const blue = green * (1 - cooling) ** 3
+    dial.color.setRGB(warm, green, blue).multiplyScalar(1.15).addScalar(0.91)
+    meter.color.setRGB(warm, green, blue).multiplyScalar(0.72).addScalar(0.66)
     if (previous === frequency && (!signal || now - lastDraw < 1 / 25)) return
     if (now - lastDraw < 1 / 45) return
     lastDraw = now
@@ -162,6 +191,12 @@ export function dialCanvas(root: T.Object3D) {
     c.restore()
     const x = scaleX(frequency)
     c.save()
+    c.shadowColor = '#100300dd'
+    c.shadowOffsetX = 14
+    c.shadowBlur = 11
+    c.fillStyle = '#1c0804'
+    c.fillRect(x - 5, 0, 10, 468)
+    c.shadowOffsetX = 0
     c.shadowColor = '#ff3017'
     c.shadowBlur = 24
     c.fillStyle = '#ff3517'
