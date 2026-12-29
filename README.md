@@ -24,7 +24,9 @@ Tab reaches the hardware controls. When a form control has focus, its usual keyb
 
 The [Blender script](./blender/build_nightband.py) uses `bpy` to build the cabinet, bake the surface textures, and export a Draco-compressed GLB. Each knob rotates around its own shaft. The toggle pivots sit at the bases of the handles.
 
-Three.js loads the model and raycasts against the controls. Drag speed sets the flywheel's angular velocity, which decays after release. A live `CanvasTexture` draws the scale, tuning needle, and waveform behind the glass. The VU needle follows the measured audio level.
+Three.js loads the model and raycasts against the controls. Drag speed sets the flywheel's angular velocity, which decays after release. The printed scale stays fixed while the tuning needle slides over it. Only the waveform strip updates its `CanvasTexture`, at most 30 times a second. The VU needle follows the measured audio level.
+
+On touchscreens the renderer caps the pixel ratio at 1.5. Switch tabs and the radio keeps playing while the 3D scene stops drawing.
 
 ![Detail of the backlit scale, station markers, and live waveform](./docs/screenshots/dial-closeup.png)
 
@@ -49,7 +51,7 @@ Ghost and Phantom simulate shortwave fading (QSB). Two slow oscillators per stat
 
 The app uses TypeScript, Vite, Three.js, Tailwind CSS, and the browser's Web Audio and MediaRecorder APIs. It runs without a backend or account.
 
-The [skills folder](./skills/) contains the 18 guides used for the model, scene, and interface. Start with [Blender setup](./skills/blender-core/SKILL.md), [glTF loading](./skills/threejs-gltf-loading/SKILL.md), or [UI polish](./skills/impeccable/SKILL.md). Keep the accompanying scripts and references with each guide.
+The [skills folder](./skills/) contains the guides used to build and [profile the radio](./skills/threejs-debug-profiler/SKILL.md). Start with [Blender setup](./skills/blender-core/SKILL.md), [glTF loading](./skills/threejs-gltf-loading/SKILL.md), or [UI polish](./skills/impeccable/SKILL.md). Keep the accompanying scripts and references with each guide.
 
 ## Local setup
 
