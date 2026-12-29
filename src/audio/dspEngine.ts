@@ -1,6 +1,6 @@
-import { clamp, stations, type RadioState } from '../state'
+import { clamp, stations, type RadioState, type Toggle } from '../state'
 
-export function tuned(state: RadioState, time: number) {
+function tuned(state: RadioState, time: number) {
   const wander = state.Power && state.Drift ? 0.13 * Math.sin(time * 0.23) + 0.045 * Math.sin(time * 0.67) : 0
   return clamp(state.Tuning + wander, 3, 18)
 }
@@ -27,13 +27,17 @@ export class DspEngine {
   private readonly high = this.filter(this.tone, 'highpass', 30, 0.7)
   private readonly peak = this.filter(this.high, 'peaking', 860, 1.25)
   private readonly low = this.filter(this.peak, 'lowpass', 17500, 0.72)
-  private readonly power = this.gain(this.low, 0)
+  private readonly stereo = this.gain(this.low, 1)
+  private readonly mono = this.gain(this.low, 0)
+  private readonly tube = this.ctx.createWaveShaper()
+  private readonly power = this.gain(this.tube, 0)
   private readonly volume = this.gain(this.power, 0)
   private readonly analyser = this.ctx.createAnalyser()
   private readonly limiter = this.ctx.createDynamicsCompressor()
   private readonly capture = this.ctx.createMediaStreamDestination()
   private readonly sweep = this.oscillator('sine', 390)
   private readonly whistle = this.gain(this.sweep, 0)
+  private readonly friction = this.ctx.createGain()
   private readonly samples = new Float32Array(1024)
   private readonly clickNoise = this.noise('white', 0.06)
   private readonly timer: number
@@ -44,17 +48,19 @@ export class DspEngine {
   private stopTimer?: number
 
   constructor(private readonly state: RadioState) {
-    const [rain, train, ghost, vinyl, broadcast, radio] = this.channels
+    const [rain, train, droneChannel, vinyl, phantomChannel, radio] = this.channels
+    const ghost = this.fading(droneChannel, 23, 37, 720)
+    const broadcast = this.fading(phantomChannel, 17, 31, 2650)
     const pink = this.noise('pink', 7.19)
     const brown = this.noise('brown', 9.31)
     const white = this.noise('white', 8.77)
 
     const air = this.filter(this.loop(pink), 'bandpass', 1850, 0.52)
     this.modulate(air.frequency, 0.16, 500)
-    this.gain(air, 0.75).connect(rain)
+    this.pan(this.gain(air, 0.75), -0.24).connect(rain)
     const wind = this.filter(this.loop(brown), 'bandpass', 325, 1.05)
     this.modulate(wind.frequency, 0.073, 180)
-    this.gain(wind, 0.64).connect(rain)
+    this.pan(this.gain(wind, 0.64), 0.25).connect(rain)
     this.gain(this.filter(this.loop(white), 'highpass', 5300, 0.7), 0.034).connect(rain)
 
     const rumble = this.filter(this.loop(brown), 'lowpass', 210, 0.9)
@@ -86,7 +92,7 @@ export class DspEngine {
       const g = this.gain(voice, amplitude)
       this.modulate(g.gain, 0.074 + i * 0.019, amplitude * 0.74)
       g.connect(verb)
-      g.connect(ghost)
+      this.pan(g, i === 0 ? 0 : i % 2 ? -0.18 : 0.18).connect(ghost)
     }
 
     const dust = this.buffer(12.49, () =>
@@ -104,6 +110,9 @@ export class DspEngine {
     this.modulate(carrier.frequency, 0.077, 575)
     this.gain(carrier, 0.018).connect(radio)
     this.whistle.connect(this.mix)
+    this.friction.gain.value = 0
+    this.filter(this.loop(pink), 'bandpass', 1180, 0.68).connect(this.friction)
+    this.friction.connect(this.mix)
 
     // A softly keyed Morse beacon and unvoiced formants through one narrow receiver.
     const receiver = this.ctx.createGain()
@@ -145,6 +154,18 @@ export class DspEngine {
     ).connect(syllables.gain)
     syllables.connect(receiver)
 
+    // Explicit single-channel mixing averages L and R before the cabinet resonance reaches the tube.
+    this.mono.channelCountMode = 'explicit'
+    this.mono.channelCount = 1
+    this.mono.connect(this.tube)
+    this.stereo.connect(this.tube)
+    this.gain(this.oscillator('sine', 50), 0.0024).connect(this.tube)
+    this.gain(this.oscillator('sine', 100), 0.00065).connect(this.tube)
+    this.tube.curve = Float32Array.from({ length: 2049 }, (_, i) => {
+      const x = i / 1024 - 1
+      return 0.8 * Math.tanh(1.3 * x + 0.065 * x * x)
+    })
+    this.tube.oversample = '2x'
     this.volume.connect(this.limiter)
     this.limiter.threshold.value = -11
     this.limiter.knee.value = 9
@@ -182,6 +203,30 @@ export class DspEngine {
   private modulate(param: AudioParam, hz: number, depth: number) {
     this.gain(this.oscillator('sine', hz), depth).connect(param)
   }
+  private pan(input: AudioNode, position: number) {
+    const panner = this.ctx.createStereoPanner()
+    panner.pan.value = position
+    input.connect(panner)
+    return panner
+  }
+
+  // Two independent fades beat against each other. A weak signal loses treble first.
+  private fading(channel: GainNode, period: number, secondary: number, cutoff: number) {
+    const fade = this.ctx.createGain()
+    fade.gain.value = 0.93
+    const highCut = this.filter(fade, 'lowpass', cutoff, 0.65)
+    highCut.connect(channel)
+    for (const [seconds, depth] of [
+      [period, 0.14],
+      [secondary, 0.09],
+    ]) {
+      const lfo = this.oscillator('sine', 1 / seconds)
+      this.gain(lfo, depth).connect(fade.gain)
+      this.gain(lfo, cutoff * depth * 2.5).connect(highCut.frequency)
+    }
+    return fade
+  }
+
   private buffer(seconds: number, sample: (t: number) => number) {
     const b = this.ctx.createBuffer(1, Math.ceil(this.ctx.sampleRate * seconds), this.ctx.sampleRate)
     const data = b.getChannelData(0)
@@ -226,9 +271,17 @@ export class DspEngine {
     if (before?.Volume !== state.Volume) target(this.volume.gain, state.Volume * 1.3, now)
     if (before?.Tone !== state.Tone) target(this.tone.frequency, 450 * Math.pow(37, state.Tone), now)
     if (before?.CabinetEQ !== state.CabinetEQ) {
+      target(this.stereo.gain, state.CabinetEQ ? 0 : 1, now)
+      target(this.mono.gain, state.CabinetEQ ? 1 : 0, now)
       target(this.high.frequency, state.CabinetEQ ? 106 : 24, now)
       target(this.low.frequency, state.CabinetEQ ? 4380 : 18000, now)
       target(this.peak.gain, state.CabinetEQ ? 4.7 : 0, now)
+    }
+    if (before && state.Tuning !== before.Tuning) {
+      const speed = Math.abs(state.Tuning - before.Tuning) / Math.max(0.016, now - this.lastTime)
+      this.friction.gain.cancelScheduledValues(now)
+      target(this.friction.gain, 0.075 * clamp((speed - 1.5) / 9), now, 0.035)
+      target(this.friction.gain, 0, now + 0.055, 0.11)
     }
     if (!before) this.previous = { ...state }
     else Object.assign(before, state)
@@ -271,20 +324,35 @@ export class DspEngine {
     }
   }
 
-  clack() {
+  clack(key: Toggle) {
     const now = this.ctx.currentTime
-    for (const [delay, hz, level] of [
-      [0, 1550, 0.24],
-      [0.027, 820, 0.42],
-    ]) {
+    const relay = key === 'Power'
+    const strikes = relay
+      ? [
+          [0, 620, 0.68],
+          [0.039, 310, 0.85],
+        ]
+      : [
+          [0, 2800, 0.28],
+          [0.014, 1570, 0.24],
+        ]
+    for (const [delay, hz, level] of strikes) {
       const source = this.ctx.createBufferSource()
       source.buffer = this.clickNoise
-      const resonator = this.filter(source, 'bandpass', hz, 1.2)
-      const hit = this.gain(resonator, level)
-      target(hit.gain, 0, now + delay, 0.007)
+      const hit = this.gain(this.filter(source, 'bandpass', hz, 1.2), level)
+      target(hit.gain, 0, now + delay, relay ? 0.013 : 0.005)
       hit.connect(this.limiter)
       source.start(now + delay)
       source.onended = () => hit.disconnect()
+    }
+    if (relay) {
+      const armature = this.oscillator('sine', 154)
+      target(armature.frequency, 74, now, 0.015)
+      const knock = this.gain(armature, 0.145)
+      target(knock.gain, 0, now, 0.024)
+      knock.connect(this.limiter)
+      armature.stop(now + 0.18)
+      armature.onended = () => knock.disconnect()
     }
   }
 

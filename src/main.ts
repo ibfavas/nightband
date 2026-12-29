@@ -65,16 +65,16 @@ function changed() {
   clearTimeout(hashTimer)
   hashTimer = window.setTimeout(() => saveState(state), 160)
 }
-function unlock() {
+function unlock(key: Toggle) {
   audio ??= new DspEngine(state)
   void audio.resume().catch(() => notify('Audio blocked. Check browser permissions.'))
-  audio.clack()
+  audio.clack(key)
 }
 function toggle(key: Toggle) {
   const locked = !audio
   try {
     // A shared, powered preset still needs one gesture before its sound may start.
-    unlock()
+    unlock(key)
     state[key] = key === 'Power' && locked ? true : !state[key]
     audio!.sync()
     changed()
