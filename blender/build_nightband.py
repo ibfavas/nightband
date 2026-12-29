@@ -343,6 +343,7 @@ assert 25000 <= triangles <= 50000
 scene.name = 'NightBand'
 bpy.ops.wm.save_as_mainfile(filepath=str(ROOT/'blender/nightband_scene.blend'), compress=True)
 bpy.ops.export_scene.gltf(filepath=str(GLB), export_format='GLB', export_yup=True,
+    export_image_format='JPEG', export_jpeg_quality=92,
     export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=6,
     export_draco_position_quantization=16, export_draco_texcoord_quantization=14,
     export_draco_normal_quantization=12, export_animations=False)
