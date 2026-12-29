@@ -126,7 +126,7 @@ function printedDial() {
   c.fillRect(50, 422, 1700, 2)
   c.fillStyle = '#f2a35222'
   for (let x = 75; x < 1750; x += 33) c.fillRect(x, 325, 2, 97)
-  return c.canvas
+  return c
 }
 
 export function glassSheen() {
@@ -153,13 +153,61 @@ export function glassSheen() {
   return map
 }
 
+// Keep the printed scale and meter immutable. Only the narrow scope strip streams pixels.
+function overlay(
+  face: T.Object3D,
+  c: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  order: number,
+) {
+  const map = new T.CanvasTexture(c.canvas)
+  map.colorSpace = T.SRGBColorSpace
+  const mesh = new T.Mesh(
+    new T.PlaneGeometry(width, height),
+    new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false }),
+  )
+  mesh.renderOrder = order
+  mesh.position.z = order * 0.0003
+  face.add(mesh)
+  return mesh
+}
+
+function tuningNeedle(face: T.Object3D) {
+  const c = surface(128, 468)
+  c.shadowColor = '#100300dd'
+  c.shadowOffsetX = 14
+  c.shadowBlur = 11
+  c.fillStyle = '#1c0804'
+  c.fillRect(59, 0, 10, 468)
+  c.shadowOffsetX = 0
+  c.shadowColor = '#ff3017'
+  c.shadowBlur = 24
+  c.fillStyle = '#ff3517'
+  c.fillRect(58, 0, 12, 468)
+  c.fillRect(48, 0, 32, 40)
+  c.fillStyle = '#ffbaa0'
+  c.fillRect(62.5, 0, 3, 468)
+  return overlay(face, c, 128 / 6000, 0.078, 2)
+}
+
 export function dialCanvas(root: T.Object3D) {
-  const printed = printedDial()
-  const c = surface(1800, 468)
-  const dial = display(root, 'Dial_Backplate', c)
+  const face = root.getObjectByName('Dial_Backplate')!
+  const dial = display(root, 'Dial_Backplate', printedDial())
   const meter = display(root, 'VU_Backplate', meterFace())
-  let lastDraw = -Infinity,
-    previous = NaN
+  const needle = tuningNeedle(face)
+  const c = surface(850, 48)
+  const scope = overlay(face, c, 1700 / 6000, 96 / 6000, 1)
+  scope.position.y = (234 - 373) / 6000
+  const map = scope.material.map!
+  map.generateMipmaps = false
+  map.minFilter = T.LinearFilter
+  c.lineWidth = 1.75
+  c.shadowBlur = 6
+  c.shadowColor = '#ffab39'
+  c.strokeStyle = '#ffcf73'
+  const heights = new Int16Array(800)
+  let lastDraw = -Infinity
   return (
     frequency: number,
     warm: number,
@@ -167,47 +215,28 @@ export function dialCanvas(root: T.Object3D) {
     signal: Float32Array | undefined,
     now: number,
   ) => {
-    // The cold scale catches the room lamp. Filaments light the printing from behind.
     const green = warm * (1 - cooling) ** 2
     const blue = green * (1 - cooling) ** 3
     dial.color.setRGB(warm, green, blue).multiplyScalar(1.15).addScalar(0.91)
     meter.color.setRGB(warm, green, blue).multiplyScalar(0.72).addScalar(0.66)
-    if (previous === frequency && (!signal || now - lastDraw < 1 / 25)) return
-    if (now - lastDraw < 1 / 45) return
+    needle.position.x = (scaleX(frequency) - 900) / 6000
+    needle.material.color.copy(dial.color)
+    scope.material.color.copy(dial.color).multiplyScalar(signal ? 1 : 0.54)
+    if (now - lastDraw < 1 / 30) return
+    let changed = lastDraw === -Infinity
     lastDraw = now
-    previous = frequency
-    c.drawImage(printed, 0, 0)
-    c.save()
-    c.beginPath()
-    c.rect(50, 325, 1700, 97)
-    c.clip()
-    c.beginPath()
-    for (let i = 0; i < 800; i++) {
-      const sample = signal ? signal[Math.floor((i * signal.length) / 800)] : 0
-      c.lineTo(50 + (i * 1700) / 799, 373 - sample * 230)
+    for (let i = 0; i < heights.length; i++) {
+      const y = signal ? Math.round(signal[Math.floor((i * signal.length) / heights.length)] * 115) : 0
+      if (heights[i] !== y) {
+        heights[i] = y
+        changed = true
+      }
     }
-    c.lineWidth = 3.5
-    c.shadowBlur = 12
-    c.shadowColor = '#ffab39'
-    c.strokeStyle = signal ? '#ffcf73' : '#cb823e'
+    if (!changed) return
+    c.clearRect(0, 0, 850, 48)
+    c.beginPath()
+    for (let i = 0; i < heights.length; i++) c.lineTo((i * 850) / (heights.length - 1), 24 - heights[i])
     c.stroke()
-    c.restore()
-    const x = scaleX(frequency)
-    c.save()
-    c.shadowColor = '#100300dd'
-    c.shadowOffsetX = 14
-    c.shadowBlur = 11
-    c.fillStyle = '#1c0804'
-    c.fillRect(x - 5, 0, 10, 468)
-    c.shadowOffsetX = 0
-    c.shadowColor = '#ff3017'
-    c.shadowBlur = 24
-    c.fillStyle = '#ff3517'
-    c.fillRect(x - 6, 0, 12, 468)
-    c.fillRect(x - 16, 0, 32, 40)
-    c.fillStyle = '#ffbaa0'
-    c.fillRect(x - 1.5, 0, 3, 468)
-    c.restore()
-    dial.map!.needsUpdate = true
+    map.needsUpdate = true
   }
 }

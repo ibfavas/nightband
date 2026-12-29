@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { knobs, switches } from '../state'
+import { disposeTree } from './studio'
 
 const required = [
   'Radio_Chassis',
@@ -24,7 +25,10 @@ export async function loadRadio() {
     const loader = new GLTFLoader().setDRACOLoader(decoder)
     const { scene } = await loader.loadAsync(`${import.meta.env.BASE_URL}models/nightband.glb`)
     for (const name of required) {
-      if (!scene.getObjectByName(name)) throw new Error('Missing part ' + name)
+      if (!scene.getObjectByName(name)) {
+        disposeTree(scene)
+        throw new Error('Missing part ' + name)
+      }
     }
     scene.name = 'glb'
     return scene

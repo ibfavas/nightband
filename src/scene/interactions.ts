@@ -28,7 +28,7 @@ export function interactions(
   const wheels = knobs.map((key) => ({ key, part: root.getObjectByName('Knob_' + key)!, velocity: 0 }))
   const toggles = switches.map((key) => {
     const part = root.getObjectByName('Switch_' + key)!
-    part.rotation.x = state[key] ? -0.436 : 0.436
+    part.rotation.x = T.MathUtils.degToRad(state[key] ? -25 : 25)
     return { key, part, velocity: 0 }
   })
   const dial = root.getObjectByName('Dial_Backplate')!
@@ -37,6 +37,7 @@ export function interactions(
     const radius = key === 'Tuning' ? 0.034 : key === 'Volume' || key === 'Tone' ? 0.024 : 0.015
     return { key, part, sphere: new T.Sphere(part.position.clone(), radius) }
   })
+  const dialBounds = new T.Box3().setFromObject(dial)
   const point = new T.Vector3()
   function pick(event: PointerEvent | WheelEvent) {
     const rect = canvas.getBoundingClientRect()
@@ -49,7 +50,7 @@ export function interactions(
       grip.sphere.center.set(0, 0, 0.012).applyMatrix4(grip.part.matrixWorld)
       if (raycaster.ray.intersectsSphere(grip.sphere)) return grip.key
     }
-    if (raycaster.intersectObject(dial)[0]) return 'Dial'
+    if (raycaster.ray.intersectsBox(dialBounds)) return 'Dial'
   }
 
   let drag: Knob | 'Dial' | undefined
@@ -140,6 +141,7 @@ export function interactions(
   function release(event: PointerEvent) {
     if (event.pointerId !== activePointer) return
     if (event.timeStamp - time > 70) wheels.forEach((w) => (w.velocity = 0))
+    if (drag) changed()
     drag = undefined
     activePointer = -1
     orbit.enabled = true
@@ -189,7 +191,6 @@ export function interactions(
           w.velocity *= damp
         }
         const angle = (0.5 - (state[w.key] - min) / (max - min)) * T.MathUtils.degToRad(280)
-        if (Math.abs(w.part.rotation.z - angle) > 0.00001) moving = true
         w.part.rotation.z = angle
       }
       for (const s of toggles) {

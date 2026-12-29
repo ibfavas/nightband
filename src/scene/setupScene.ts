@@ -4,7 +4,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { clamp, type RadioState, type Toggle } from '../state'
 import { studio, disposeTree } from './studio'
 import { dialCanvas, glassSheen } from './dialCanvas'
@@ -31,7 +30,8 @@ export async function setupScene(
   changed: () => void,
   read: () => Reading,
 ) {
-  const renderer = new T.WebGLRenderer({ canvas, powerPreference: 'high-performance' })
+  const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches
+  const renderer = new T.WebGLRenderer({ canvas })
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.03
   renderer.shadowMap.enabled = true
@@ -49,10 +49,10 @@ export async function setupScene(
   orbit.minPolarAngle = Math.PI / 2 - 0.48
   orbit.maxPolarAngle = Math.PI / 2 + 0.04
   const model = loadRadio()
-  const room = studio(scene, renderer)
+  const room = studio(scene, renderer, mobile)
   // Multisample only the geometry. Screen-space passes read the resolved image.
   const composer = new EffectComposer(renderer)
-  composer.renderTarget2.samples = devicePixelRatio > 1.5 ? 0 : 4
+  composer.renderTarget2.samples = mobile || devicePixelRatio > 1.25 ? 0 : 2
   const bloom = new UnrealBloomPass(new T.Vector2(), 0.14, 0.27, 1.06)
   const finish = new ShaderPass({
     uniforms: { tDiffuse: { value: null } },
@@ -65,14 +65,16 @@ export async function setupScene(
         vec2 p=vUv-.5;
         float vignette=1.-.67*smoothstep(.06,.48,dot(p,p));
         float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
-        gl_FragColor=vec4(max(vec3(0.),col*vignette+grain*(.0016+.016*sqrt(col))),1.);
+        gl_FragColor=vec4(max(vec3(0.),col*vignette+grain*(.0016+.016*sqrt(max(col,vec3(0.))))),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }`,
   })
-  const output = new OutputPass()
+  // Apply tone mapping and sRGB in the final screen pass without a second HDR target.
+  finish.needsSwap = false
   composer.addPass(new RenderPass(scene, camera))
   composer.addPass(bloom)
   composer.addPass(finish)
-  composer.addPass(output)
   const root = await model
   scene.add(root)
   root.traverse((mesh) => {
@@ -82,6 +84,7 @@ export async function setupScene(
     }
   })
   const glass = root.getObjectByName('Dial_Glass') as T.Mesh<T.BufferGeometry, T.Material>
+  glass.renderOrder = 3
   glass.material.dispose()
   glass.material = new T.MeshPhysicalMaterial({
     transparent: true,
@@ -117,7 +120,13 @@ export async function setupScene(
     offset = new T.Vector2()
   let view = 0,
     transitioning = false,
-    dirty = true
+    pendingResize = true
+  let frameId = 0,
+    last = 0,
+    disposed = false
+  function invalidate() {
+    if (!frameId && !disposed && !document.hidden) frameId = requestAnimationFrame(frame)
+  }
   function preset(index: number, snap = false) {
     view = index
     const { center, width, height, yaw, tilt } = views[index]
@@ -134,22 +143,30 @@ export async function setupScene(
       orbit.target.copy(target)
       orbit.update()
     }
-    dirty = true
+    invalidate()
   }
   let pixelRatio = 1,
     slowFrames = 0,
     scaled = false
   function resolution(ratio: number) {
-    composer.setPixelRatio(ratio)
-    bloom.setSize(canvas.clientWidth * ratio * 0.6, canvas.clientHeight * ratio * 0.6)
+    // Composer was created at DPR 1. Size its targets once in physical pixels.
+    const width = Math.max(1, Math.floor(canvas.clientWidth * ratio))
+    const height = Math.max(1, Math.floor(canvas.clientHeight * ratio))
+    composer.setSize(width, height)
+    const bloomScale = Math.min(mobile ? 0.4 : 0.5, 800 / width)
+    bloom.setSize(Math.max(32, width * bloomScale), Math.max(32, height * bloomScale))
   }
   function resize() {
-    const width = canvas.clientWidth,
-      height = canvas.clientHeight
-    pixelRatio = Math.min(devicePixelRatio, 2, Math.sqrt(2100000 / (width * height)))
-    renderer.setPixelRatio(pixelRatio)
+    pendingResize = false
+    const width = Math.max(1, canvas.clientWidth)
+    const height = Math.max(1, canvas.clientHeight)
+    pixelRatio = Math.min(
+      window.devicePixelRatio,
+      mobile ? 1.5 : 2,
+      Math.sqrt((mobile ? 1200000 : 2100000) / (width * height)),
+    )
+    if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio)
     renderer.setSize(width, height, false)
-    composer.setSize(width, height)
     resolution(pixelRatio)
     slowFrames = 0
     scaled = false
@@ -158,35 +175,61 @@ export async function setupScene(
     camera.updateProjectionMatrix()
     preset(view, true)
   }
-  resize()
-  window.addEventListener('resize', resize, opts)
-  orbit.addEventListener('start', () => {
-    transitioning = false
-  })
-  orbit.addEventListener('change', () => {
-    dirty = true
-  })
-  canvas.addEventListener(
-    'pointermove',
-    (e) => {
-      if (e.pointerType === 'mouse' && !e.buttons && !reduced.matches)
-        parallax.set(e.clientX / innerWidth - 0.5, e.clientY / innerHeight - 0.5)
+  window.addEventListener(
+    'resize',
+    () => {
+      pendingResize = true
+      invalidate()
     },
     opts,
   )
-  canvas.addEventListener('pointerleave', () => parallax.set(0, 0), opts)
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      last = 0
+      if (document.hidden) {
+        cancelAnimationFrame(frameId)
+        frameId = 0
+      } else invalidate()
+    },
+    opts,
+  )
+  orbit.addEventListener('start', () => {
+    transitioning = false
+  })
+  orbit.addEventListener('change', invalidate)
+  canvas.addEventListener(
+    'pointermove',
+    (e) => {
+      if (e.pointerType === 'mouse' && !e.buttons && !reduced.matches) {
+        parallax.set(e.clientX / innerWidth - 0.5, e.clientY / innerHeight - 0.5)
+        invalidate()
+      }
+    },
+    opts,
+  )
+  canvas.addEventListener(
+    'pointerleave',
+    () => {
+      parallax.set(0, 0)
+      invalidate()
+    },
+    opts,
+  )
 
-  let last = performance.now(),
-    warmth = 0,
-    envelope = 0,
-    prevFrequency = NaN
+  let warmth = 0,
+    envelope = 0
   const original = new T.Vector3()
-  renderer.setAnimationLoop((now) => {
-    const dt = clamp((now - last) / 1000, 0, 1.2)
+  function frame(now: number) {
+    frameId = 0
+    if (disposed || document.hidden) return
+    if (pendingResize) resize()
+    const dt = last ? clamp((now - last) / 1000, 0, 1.2) : 1 / 60
     last = now
+    // Knobs rotate about a symmetric silhouette. Only the toggle shadows move.
     if (controls.tick(Math.min(dt, 0.1))) {
       room.key.shadow.needsUpdate = true
-      dirty = true
+      invalidate()
     }
     const { frequency, signal, rms, powered } = read()
     if (transitioning) {
@@ -200,17 +243,6 @@ export async function setupScene(
       }
     }
     orbit.update(Math.min(dt, 0.1))
-    if (
-      !dirty &&
-      !powered &&
-      !warmth &&
-      envelope < 0.0001 &&
-      frequency === prevFrequency &&
-      offset.distanceToSquared(parallax) < 0.000001
-    )
-      return
-    dirty = false
-    prevFrequency = frequency
     offset.lerp(parallax, 1 - Math.exp(-dt * 4))
     warmth = clamp(warmth + dt * (powered ? 1 / 1.2 : -2))
     const warm = warmth * warmth * (3 - 2 * warmth)
@@ -222,7 +254,7 @@ export async function setupScene(
     }
     lamp.material.emissive.setRGB(1, 0.054 * (1 - cooling), 0.002)
     lamp.material.emissiveIntensity = 0.06 + 4.8 * warm * flicker
-    draw(frequency, warm, cooling, signal, now / 1000)
+    draw(frequency, warm, cooling, powered ? signal : undefined, now / 1000)
     envelope = T.MathUtils.damp(envelope, rms, rms > envelope ? 25 : 5, dt)
     const db = 20 * Math.log10(Math.max(envelope, 0.00001) / 0.103)
     const angle = db < 0 ? -58 + 72 * Math.pow(clamp((db + 25) / 25), 2.1) : 14 + 43 * clamp(db / 4)
@@ -232,10 +264,10 @@ export async function setupScene(
     camera.position.y -= (offset.y * 0.009) / (view + 1)
     camera.lookAt(orbit.target)
     // Reduce fill cost only after sustained missed frames. Ignore startup and idle gaps.
-    if (powered && !scaled && warmth === 1 && !document.hidden) {
-      slowFrames = dt > 0.025 ? slowFrames + 1 : 0
+    if (powered && !scaled && warmth === 1) {
+      slowFrames = dt > 0.021 ? slowFrames + 1 : 0
       if (slowFrames === 8) {
-        resolution(Math.min(pixelRatio * 0.8, 1.25))
+        resolution(Math.min(pixelRatio * 0.8, mobile ? 1 : 1.25))
         scaled = true
       }
     } else if (!powered && scaled) {
@@ -246,21 +278,36 @@ export async function setupScene(
     composer.render(dt)
     camera.position.copy(original)
     camera.lookAt(orbit.target)
-  })
+    if (
+      powered ||
+      warmth ||
+      envelope > 0.0001 ||
+      transitioning ||
+      offset.distanceToSquared(parallax) >= 0.000001
+    )
+      invalidate()
+    if (!frameId) last = 0
+  }
+  invalidate()
   canvas.dataset.model = root.name
   return {
+    invalidate,
     preset,
     stepTuning: controls.stepTuning,
     dispose() {
-      renderer.setAnimationLoop(null)
+      disposed = true
+      cancelAnimationFrame(frameId)
       abort.abort()
       controls.dispose()
       orbit.dispose()
       disposeTree(scene)
       room.dispose()
       for (const pass of composer.passes) pass.dispose()
+      // r187 leaves this pass's extraction shader out of its dispose method.
+      bloom.materialHighPassFilter.dispose()
       composer.dispose()
       renderer.dispose()
+      renderer.forceContextLoss()
     },
   }
 }

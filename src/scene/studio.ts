@@ -168,7 +168,7 @@ function contactShadow() {
   return mesh
 }
 
-export function studio(scene: T.Scene, renderer: T.WebGLRenderer) {
+export function studio(scene: T.Scene, renderer: T.WebGLRenderer, mobile: boolean) {
   const background = backdrop()
   scene.background = background
   const grain = tableMap()
@@ -224,7 +224,7 @@ export function studio(scene: T.Scene, renderer: T.WebGLRenderer) {
   key.position.set(-0.55, 0.77, 0.54)
   key.castShadow = true
   Object.assign(key.shadow.camera, { left: -0.52, right: 0.52, bottom: -0.43, top: 0.43, near: 0.15, far: 2 })
-  key.shadow.mapSize.set(1536, 1536)
+  key.shadow.mapSize.setScalar(mobile ? 1024 : 1536)
   key.shadow.normalBias = 0.00032
   key.shadow.bias = -0.000035
   key.shadow.radius = 3
@@ -263,5 +263,14 @@ export function disposeTree(root: T.Object3D) {
       }
     }
   })
-  resources.forEach((resource) => resource.dispose())
+  for (const resource of resources) {
+    if (
+      resource instanceof T.Texture &&
+      typeof ImageBitmap !== 'undefined' &&
+      resource.image instanceof ImageBitmap
+    ) {
+      resource.image.close()
+    }
+    resource.dispose()
+  }
 }

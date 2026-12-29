@@ -21,6 +21,8 @@ let scene: Awaited<ReturnType<typeof setupScene>> | undefined
 let audio: DspEngine | undefined
 let noticeTimer: number, hashTimer: number, recordTimer: number
 let recording = false
+const lifetime = new AbortController()
+const listeners = { signal: lifetime.signal }
 
 function notify(text: string) {
   clearTimeout(noticeTimer)
@@ -30,8 +32,11 @@ function notify(text: string) {
 }
 function updatePower() {
   const on = !!audio && state.Power
+  const label = power.querySelector('span')!
+  const text = on ? 'Power off' : state.Power ? 'Enable audio' : 'Power on'
+  if (label.textContent === text) return
   power.setAttribute('aria-pressed', String(on))
-  power.querySelector('span')!.textContent = on ? 'Power off' : state.Power ? 'Enable audio' : 'Power on'
+  label.textContent = text
 }
 
 const keyboardControls = [...knobs, ...switches].map((key) => {
@@ -60,13 +65,18 @@ function reflect() {
   for (const { control, key } of keyboardControls) {
     const value = state[key]
     if (typeof value === 'boolean') control.checked = value
-    else control.value = String(value)
+    else if (control.valueAsNumber !== value) control.valueAsNumber = value
   }
 }
+function persist() {
+  saveState(state)
+}
 function changed() {
+  if (!scene || document.hidden) audio?.sync()
+  scene?.invalidate()
   reflect()
   clearTimeout(hashTimer)
-  hashTimer = window.setTimeout(() => saveState(state), 160)
+  hashTimer = window.setTimeout(persist, 160)
 }
 function unlock(key: Toggle) {
   audio ??= new DspEngine(state)
@@ -86,16 +96,27 @@ function toggle(key: Toggle) {
     notify('Audio unavailable in this browser.')
   }
 }
+const silent = { frequency: state.Tuning, rms: 0, powered: false }
+let displayed = -1
 function read() {
-  const result = audio?.read() ?? { frequency: state.Tuning, rms: 0, powered: false }
-  const text = result.frequency.toFixed(2)
-  if (text !== frequency.value) {
-    frequency.value = text
-    const current = stations.find((s) => Math.abs(s.mhz - result.frequency) < 0.8)
-    station.textContent = current?.name ?? 'Between stations'
+  silent.frequency = state.Tuning
+  const result = audio?.read() ?? silent
+  const hundredths = Math.round(result.frequency * 100)
+  if (hundredths !== displayed) {
+    displayed = hundredths
+    frequency.value = (hundredths / 100).toFixed(2)
+    let name = 'Between stations'
+    for (let i = 0; i < stations.length; i++) {
+      if (Math.abs(stations[i].mhz - result.frequency) < 0.8) {
+        name = stations[i].name
+        break
+      }
+    }
+    if (station.textContent !== name) station.textContent = name
   }
   return result
 }
+
 function resetSleep() {
   clearTimeout(sleepTimer)
   sleepTimer = undefined
@@ -127,18 +148,22 @@ sleep.onchange = () => {
   }, minutes * 60000)
 }
 
-window.addEventListener('keydown', (event) => {
-  if (event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open]')) return
-  const focus = document.activeElement
-  if (focus?.matches('select, input, [contenteditable]')) return
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-    event.preventDefault()
-    scene?.stepTuning(event.key === 'ArrowRight' ? 1 : -1)
-  } else if (event.code === 'Space' && !focus?.matches('button:focus-visible')) {
-    event.preventDefault()
-    if (!event.repeat) toggle('Power')
-  }
-})
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open]')) return
+    const focus = document.activeElement
+    if (focus?.matches('select, input, [contenteditable]')) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      scene?.stepTuning(event.key === 'ArrowRight' ? 1 : -1)
+    } else if (event.code === 'Space' && !focus?.matches('button:focus-visible')) {
+      event.preventDefault()
+      if (!event.repeat) toggle('Power')
+    }
+  },
+  listeners,
+)
 power.onclick = () => toggle('Power')
 share.onclick = async () => {
   saveState(state)
@@ -167,6 +192,7 @@ record.onclick = () => {
   const label = record.querySelector('.action-name')!
   try {
     audio.record((ok) => {
+      if (lifetime.signal.aborted) return
       clearInterval(recordTimer)
       recording = false
       record.setAttribute('aria-pressed', 'false')
@@ -197,17 +223,23 @@ views.forEach((button, i) => {
     views.forEach((item, j) => item.setAttribute('aria-pressed', String(i === j)))
   }
 })
-window.addEventListener('hashchange', () => {
-  clearTimeout(hashTimer)
-  Object.assign(state, readState())
-  resetSleep()
-  reflect()
-  audio?.sync()
-})
+window.addEventListener(
+  'hashchange',
+  () => {
+    clearTimeout(hashTimer)
+    Object.assign(state, readState())
+    scene?.invalidate()
+    resetSleep()
+    reflect()
+    audio?.sync()
+  },
+  listeners,
+)
 reflect()
 read()
 setupScene(canvas, state, toggle, changed, read)
   .then((ready) => {
+    if (lifetime.signal.aborted) return ready.dispose()
     scene = ready
     if (selected) scene.preset(selected, true)
   })
@@ -217,10 +249,23 @@ setupScene(canvas, state, toggle, changed, read)
     status.textContent = 'The 3D radio needs WebGL 2. You can still use Tab to reach the audio controls.'
     inputs.setAttribute('style', 'opacity:1;pointer-events:auto')
   })
-window.addEventListener('pagehide', (event) => {
-  if (!event.persisted) {
-    clearTimeout(sleepTimer)
-    scene?.dispose()
-    audio?.dispose()
-  }
-})
+window.addEventListener(
+  'pagehide',
+  (event) => {
+    if (!event.persisted) {
+      lifetime.abort()
+      sleep.onchange = power.onclick = share.onclick = record.onclick = null
+      for (const button of views) button.onclick = null
+      inputs.replaceChildren()
+      clearTimeout(sleepTimer)
+      clearTimeout(hashTimer)
+      clearTimeout(noticeTimer)
+      clearInterval(recordTimer)
+      scene?.dispose()
+      scene = undefined
+      audio?.dispose()
+      audio = undefined
+    }
+  },
+  listeners,
+)
