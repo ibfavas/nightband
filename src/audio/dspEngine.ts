@@ -42,6 +42,7 @@ export class DspEngine {
   private readonly thunder = this.ctx.createGain()
   private readonly friction = this.ctx.createGain()
   private readonly samples = new Float32Array(1024)
+  private readonly reading = { frequency: 0, rms: 0, powered: false, signal: this.samples }
   private readonly clickNoise = this.noise('white', 0.06)
   private readonly timer: number
   private previous?: RadioState
@@ -181,7 +182,9 @@ export class DspEngine {
     this.analyser.connect(this.capture)
     this.sync()
     // Keep reception drifting while the tab is hidden and RAF is suspended.
-    this.timer = window.setInterval(() => this.sync(), 100)
+    this.timer = window.setInterval(() => {
+      if (document.hidden && this.state.Power && this.state.Drift) this.sync()
+    }, 100)
   }
 
   private hiddenSignals() {
@@ -343,16 +346,14 @@ export class DspEngine {
       target(this.thunder.gain, 0.86 * storm, now)
       const background = 1 - 0.55 * Math.max(bell, storm)
       let reception = 0
-      const levels = stations.map(({ mhz }) => {
-        const d = Math.abs(mhz - frequency)
+      // Static is the last channel, so its noise floor includes all the station peaks.
+      for (let i = 0; i < stations.length; i++) {
+        const d = Math.abs(stations[i].mhz - frequency)
         const level = 1 / (1 + (d / 0.52) ** 2)
         reception = Math.max(reception, level)
-        return level
-      })
-      levels.forEach((level, i) => {
-        const staticBed = i === 5 ? (1 - reception) * 0.52 + 0.013 : 0
+        const staticBed = i === stations.length - 1 ? (1 - reception) * 0.52 + 0.013 : 0
         target(this.channels[i].gain, (level + staticBed) * background, now, 0.06)
-      })
+      }
       target(this.sweep.frequency, 205 + clamp(speed * 80, 0, 1800), now, 0.025)
       this.whistle.gain.cancelScheduledValues(now)
       target(this.whistle.gain, clamp(speed * 0.004, 0, 0.04), now, 0.018)
@@ -364,16 +365,17 @@ export class DspEngine {
   }
 
   read() {
-    const frequency = this.sync()
-    this.analyser.getFloatTimeDomainData(this.samples)
-    let sum = 0
-    for (const sample of this.samples) sum += sample * sample
-    return {
-      frequency,
-      rms: Math.sqrt(sum / this.samples.length),
-      signal: this.samples,
-      powered: this.state.Power,
+    const reading = this.reading
+    reading.frequency = this.sync()
+    reading.powered = this.state.Power
+    reading.rms = 0
+    if (reading.powered) {
+      this.analyser.getFloatTimeDomainData(this.samples)
+      let sum = 0
+      for (let i = 0; i < this.samples.length; i++) sum += this.samples[i] ** 2
+      reading.rms = Math.sqrt(sum / this.samples.length)
     }
+    return reading
   }
 
   clack(key: Toggle) {
@@ -442,6 +444,8 @@ export class DspEngine {
   dispose() {
     clearInterval(this.timer)
     this.stopRecording()
+    this.analyser.disconnect()
+    this.limiter.disconnect()
     this.capture.stream.getTracks().forEach((t) => t.stop())
     void this.ctx.close()
   }
