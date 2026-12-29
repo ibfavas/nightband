@@ -1,0 +1,328 @@
+import { clamp, stations, type RadioState } from '../state'
+
+export function tuned(state: RadioState, time: number) {
+  const wander = state.Power && state.Drift ? 0.13 * Math.sin(time * 0.23) + 0.045 * Math.sin(time * 0.67) : 0
+  return clamp(state.Tuning + wander, 3, 18)
+}
+
+function target(param: AudioParam, value: number, now: number, tau = 0.035) {
+  param.setTargetAtTime(value, now, tau)
+}
+
+export class DspEngine {
+  static readonly recordingFormat =
+    typeof MediaRecorder === 'undefined'
+      ? undefined
+      : ['audio/webm;codecs=opus', 'audio/webm'].find((type) => MediaRecorder.isTypeSupported(type))
+
+  private readonly ctx = new AudioContext()
+  private readonly mix = this.ctx.createGain()
+  private readonly channels = stations.map(() => {
+    const channel = this.ctx.createGain()
+    channel.gain.value = 0
+    channel.connect(this.mix)
+    return channel
+  })
+  private readonly tone = this.filter(this.mix, 'lowpass', 8500, 0.55)
+  private readonly high = this.filter(this.tone, 'highpass', 30, 0.7)
+  private readonly peak = this.filter(this.high, 'peaking', 860, 1.25)
+  private readonly low = this.filter(this.peak, 'lowpass', 17500, 0.72)
+  private readonly power = this.gain(this.low, 0)
+  private readonly volume = this.gain(this.power, 0)
+  private readonly analyser = this.ctx.createAnalyser()
+  private readonly limiter = this.ctx.createDynamicsCompressor()
+  private readonly capture = this.ctx.createMediaStreamDestination()
+  private readonly sweep = this.oscillator('sine', 390)
+  private readonly whistle = this.gain(this.sweep, 0)
+  private readonly samples = new Float32Array(1024)
+  private readonly clickNoise = this.noise('white', 0.06)
+  private readonly timer: number
+  private previous?: RadioState
+  private lastFrequency = NaN
+  private lastTime = 0
+  private recorder?: MediaRecorder
+  private stopTimer?: number
+
+  constructor(private readonly state: RadioState) {
+    const [rain, train, ghost, vinyl, broadcast, radio] = this.channels
+    const pink = this.noise('pink', 7.19)
+    const brown = this.noise('brown', 9.31)
+    const white = this.noise('white', 8.77)
+
+    const air = this.filter(this.loop(pink), 'bandpass', 1850, 0.52)
+    this.modulate(air.frequency, 0.16, 500)
+    this.gain(air, 0.75).connect(rain)
+    const wind = this.filter(this.loop(brown), 'bandpass', 325, 1.05)
+    this.modulate(wind.frequency, 0.073, 180)
+    this.gain(wind, 0.64).connect(rain)
+    this.gain(this.filter(this.loop(white), 'highpass', 5300, 0.7), 0.034).connect(rain)
+
+    const rumble = this.filter(this.loop(brown), 'lowpass', 210, 0.9)
+    this.modulate(rumble.frequency, 0.095, 50)
+    this.gain(rumble, 0.59).connect(train)
+    const rails = this.filter(this.loop(pink), 'bandpass', 498, 1.1)
+    const seams = this.gain(rails, 0.16)
+    const pulse = this.buffer(1.41, (t) => {
+      const p = t % 0.705
+      return 1.9 * Math.exp(-p * 32) + (p > 0.14 ? 1.55 * Math.exp(-(p - 0.14) * 42) : 0)
+    })
+    this.loop(pulse).connect(seams.gain)
+    seams.connect(train)
+    this.gain(this.oscillator('sine', 55), 0.027).connect(train)
+
+    const verb = this.ctx.createConvolver()
+    const impulse = this.ctx.createBuffer(2, this.ctx.sampleRate * 3.5, this.ctx.sampleRate)
+    for (let channel = 0; channel < 2; channel++) {
+      const data = impulse.getChannelData(channel)
+      for (let i = 0; i < data.length; i++)
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 3)
+    }
+    verb.buffer = impulse
+    this.gain(verb, 0.95).connect(ghost)
+    for (const [i, f] of [73.42, 110.12, 146.83, 147.22, 219.84, 293.7, 440.5].entries()) {
+      const voice = this.oscillator(i === 1 ? 'triangle' : 'sine', f)
+      this.modulate(voice.frequency, 0.025 + i * 0.009, 0.26)
+      const amplitude = i < 4 ? 0.062 : 0.023
+      const g = this.gain(voice, amplitude)
+      this.modulate(g.gain, 0.074 + i * 0.019, amplitude * 0.74)
+      g.connect(verb)
+      g.connect(ghost)
+    }
+
+    const dust = this.buffer(12.49, () =>
+      Math.random() < 0.00046 ? Math.sign(Math.random() - 0.5) * Math.pow(Math.random(), 3) : 0,
+    )
+    const pops = this.filter(this.loop(dust), 'lowpass', 4900, 0.85)
+    this.gain(pops, 2.9).connect(vinyl)
+    this.gain(this.filter(this.loop(pink), 'highpass', 1300, 0.65), 0.45).connect(vinyl)
+    this.gain(this.oscillator('sine', 59.94), 0.013).connect(vinyl)
+
+    const band = this.filter(this.loop(white), 'bandpass', 1540, 1.5)
+    this.modulate(band.frequency, 0.27, 300)
+    this.gain(band, 0.47).connect(radio)
+    const carrier = this.oscillator('sine', 825)
+    this.modulate(carrier.frequency, 0.077, 575)
+    this.gain(carrier, 0.018).connect(radio)
+    this.whistle.connect(this.mix)
+
+    // A softly keyed Morse beacon and unvoiced formants through one narrow receiver.
+    const receiver = this.ctx.createGain()
+    const cut = this.filter(receiver, 'highpass', 300, 0.72)
+    this.filter(cut, 'lowpass', 3000, 0.75).connect(broadcast)
+    this.gain(band, 0.26).connect(receiver)
+    const code = '... --- ...   -. -...   -.-. --.-'
+    const units =
+      [...code].map((c) => (c === '.' ? '10' : c === '-' ? '1110' : '00')).join('') + '000000000000000'
+    const key = this.buffer(units.length * 0.104, (t) => {
+      const u = t / 0.104
+      const i = Math.floor(u)
+      if (units[i] !== '1') return 0
+      const attack = units[i - 1] === '1' ? 1 : (u - i) * 15
+      const release = units[i + 1] === '1' ? 1 : (1 - u + i) * 15
+      return 0.092 * clamp(Math.min(attack, release))
+    })
+    const beacon = this.oscillator('sine', 720)
+    this.modulate(beacon.frequency, 0.12, 13)
+    const keyed = this.gain(beacon, 0)
+    this.loop(key).connect(keyed.gain)
+    keyed.connect(receiver)
+    const breath = this.loop(white)
+    const whisper = this.ctx.createGain()
+    for (const [i, f] of [510, 1120, 2220].entries()) {
+      const formant = this.filter(breath, 'bandpass', f, 9 + i)
+      this.modulate(formant.frequency, 0.65 + i * 0.29, 160 + i * 95)
+      formant.connect(whisper)
+    }
+    const syllables = this.gain(whisper, 0)
+    this.loop(
+      this.buffer(
+        6.7,
+        (t) =>
+          0.63 *
+          Math.pow(Math.max(0, Math.sin(2 * t) + 0.24), 2) *
+          (0.6 + 0.4 * Math.sin(16 * t + Math.sin(6 * t) * 2)),
+      ),
+    ).connect(syllables.gain)
+    syllables.connect(receiver)
+
+    this.volume.connect(this.limiter)
+    this.limiter.threshold.value = -11
+    this.limiter.knee.value = 9
+    this.limiter.ratio.value = 6
+    this.analyser.fftSize = this.samples.length
+    this.limiter.connect(this.analyser)
+    this.analyser.connect(this.ctx.destination)
+    this.analyser.connect(this.capture)
+    this.sync()
+    // Keep reception drifting while the tab is hidden and RAF is suspended.
+    this.timer = window.setInterval(() => this.sync(), 100)
+  }
+
+  private gain(input: AudioNode, level: number) {
+    const gain = this.ctx.createGain()
+    gain.gain.value = level
+    input.connect(gain)
+    return gain
+  }
+  private filter(input: AudioNode, type: BiquadFilterType, hz: number, q: number) {
+    const filter = this.ctx.createBiquadFilter()
+    filter.type = type
+    filter.frequency.value = hz
+    filter.Q.value = q
+    input.connect(filter)
+    return filter
+  }
+  private oscillator(type: OscillatorType, hz: number) {
+    const osc = this.ctx.createOscillator()
+    osc.type = type
+    osc.frequency.value = hz
+    osc.start()
+    return osc
+  }
+  private modulate(param: AudioParam, hz: number, depth: number) {
+    this.gain(this.oscillator('sine', hz), depth).connect(param)
+  }
+  private buffer(seconds: number, sample: (t: number) => number) {
+    const b = this.ctx.createBuffer(1, Math.ceil(this.ctx.sampleRate * seconds), this.ctx.sampleRate)
+    const data = b.getChannelData(0)
+    for (let i = 0; i < data.length; i++) data[i] = sample(i / b.sampleRate)
+    return b
+  }
+  private noise(color: 'pink' | 'brown' | 'white', seconds: number) {
+    let a = 0,
+      b = 0,
+      c = 0
+    return this.buffer(seconds, (t) => {
+      const n = Math.random() * 2 - 1
+      const edge = clamp(Math.min(t, seconds - t) * 350)
+      if (color === 'white') return n * edge
+      if (color === 'brown') return (a = 0.993 * a + 0.043 * n) * edge
+      a = 0.99765 * a + n * 0.099046
+      b = 0.963 * b + n * 0.2965164
+      c = 0.57 * c + n * 1.0526913
+      return (a + b + c + n * 0.1848) * 0.12 * edge
+    })
+  }
+  private loop(buffer: AudioBuffer) {
+    const source = this.ctx.createBufferSource()
+    source.buffer = buffer
+    source.loop = true
+    source.start()
+    return source
+  }
+
+  resume() {
+    return this.ctx.resume()
+  }
+
+  sync() {
+    const state = this.state
+    const before = this.previous
+    const now = this.ctx.currentTime
+    if (before?.Power !== state.Power) {
+      this.power.gain.cancelScheduledValues(now)
+      target(this.power.gain, state.Power ? 1 : 0, now, state.Power ? 0.29 : 0.047)
+    }
+    if (before?.Volume !== state.Volume) target(this.volume.gain, state.Volume * 1.3, now)
+    if (before?.Tone !== state.Tone) target(this.tone.frequency, 450 * Math.pow(37, state.Tone), now)
+    if (before?.CabinetEQ !== state.CabinetEQ) {
+      target(this.high.frequency, state.CabinetEQ ? 106 : 24, now)
+      target(this.low.frequency, state.CabinetEQ ? 4380 : 18000, now)
+      target(this.peak.gain, state.CabinetEQ ? 4.7 : 0, now)
+    }
+    if (!before) this.previous = { ...state }
+    else Object.assign(before, state)
+    const frequency = tuned(state, now)
+    if (frequency !== this.lastFrequency) {
+      const speed = Number.isNaN(this.lastFrequency)
+        ? 0
+        : Math.abs(frequency - this.lastFrequency) / Math.max(0.01, now - this.lastTime)
+      let reception = 0
+      const levels = stations.map(({ mhz }) => {
+        const d = Math.abs(mhz - frequency)
+        const level = 1 / (1 + (d / 0.52) ** 2)
+        reception = Math.max(reception, level)
+        return level
+      })
+      levels.forEach((level, i) => {
+        const staticBed = i === 5 ? (1 - reception) * 0.52 + 0.013 : 0
+        target(this.channels[i].gain, level + staticBed, now, 0.06)
+      })
+      target(this.sweep.frequency, 205 + clamp(speed * 80, 0, 1800), now, 0.025)
+      this.whistle.gain.cancelScheduledValues(now)
+      target(this.whistle.gain, clamp(speed * 0.004, 0, 0.04), now, 0.018)
+      target(this.whistle.gain, 0, now + 0.042, 0.069)
+      this.lastFrequency = frequency
+    }
+    this.lastTime = now
+    return frequency
+  }
+
+  read() {
+    const frequency = this.sync()
+    this.analyser.getFloatTimeDomainData(this.samples)
+    let sum = 0
+    for (const sample of this.samples) sum += sample * sample
+    return {
+      frequency,
+      rms: Math.sqrt(sum / this.samples.length),
+      signal: this.samples,
+      powered: this.state.Power,
+    }
+  }
+
+  clack() {
+    const now = this.ctx.currentTime
+    for (const [delay, hz, level] of [
+      [0, 1550, 0.24],
+      [0.027, 820, 0.42],
+    ]) {
+      const source = this.ctx.createBufferSource()
+      source.buffer = this.clickNoise
+      const resonator = this.filter(source, 'bandpass', hz, 1.2)
+      const hit = this.gain(resonator, level)
+      target(hit.gain, 0, now + delay, 0.007)
+      hit.connect(this.limiter)
+      source.start(now + delay)
+      source.onended = () => hit.disconnect()
+    }
+  }
+
+  record(done: (success: boolean) => void) {
+    const mimeType = DspEngine.recordingFormat
+    if (!mimeType) throw new Error('WebM audio recording unavailable')
+    const recorder = new MediaRecorder(this.capture.stream, { mimeType })
+    this.recorder = recorder
+    const parts: Blob[] = []
+    recorder.ondataavailable = (e) => {
+      if (e.data.size) parts.push(e.data)
+    }
+    let failed = false
+    recorder.onerror = () => {
+      failed = true
+    }
+    recorder.onstop = () => {
+      clearTimeout(this.stopTimer)
+      this.recorder = undefined
+      if (!failed && parts.length) {
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob(parts, { type: mimeType }))
+        link.download = 'NightBand-' + this.state.Tuning.toFixed(2) + 'MHz.webm'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      }
+      done(!failed && parts.length > 0)
+    }
+    recorder.start()
+    this.stopTimer = window.setTimeout(() => this.stopRecording(), 60000)
+  }
+  stopRecording() {
+    if (this.recorder?.state === 'recording') this.recorder.stop()
+  }
+  dispose() {
+    clearInterval(this.timer)
+    this.stopRecording()
+    this.capture.stream.getTracks().forEach((t) => t.stop())
+    void this.ctx.close()
+  }
+}
