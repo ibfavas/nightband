@@ -138,7 +138,6 @@ function tableMap() {
   texture.colorSpace = T.SRGBColorSpace
   texture.wrapS = texture.wrapT = T.RepeatWrapping
   texture.repeat.set(3, 3)
-  texture.anisotropy = 8
   return texture
 }
 

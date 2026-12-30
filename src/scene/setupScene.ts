@@ -50,9 +50,16 @@ export async function setupScene(
   orbit.maxPolarAngle = Math.PI / 2 + 0.04
   const model = loadRadio()
   const room = studio(scene, renderer, mobile)
-  // Multisample only the geometry. Screen-space passes read the resolved image.
-  const composer = new EffectComposer(renderer)
-  composer.renderTarget2.samples = mobile || devicePixelRatio > 1.25 ? 0 : 2
+  // HDR renderbuffers can support fewer samples than the WebGL context maximum.
+  const gl = renderer.getContext()
+  const supported = 'getInternalformatParameter' in gl
+    ? gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES)
+    : null
+  const renderTarget = new T.WebGLRenderTarget(1, 1, {
+    type: T.HalfFloatType,
+    samples: supported?.includes(4) ? 4 : supported?.includes(2) ? 2 : 0,
+  })
+  const composer = new EffectComposer(renderer, renderTarget)
   const bloom = new UnrealBloomPass(new T.Vector2(), 0.14, 0.27, 1.06)
   const finish = new ShaderPass({
     uniforms: { tDiffuse: { value: null } },
@@ -110,6 +117,16 @@ export async function setupScene(
     return light
   })
   const draw = dialCanvas(root)
+  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+  if (scene.background instanceof T.Texture) scene.background.anisotropy = anisotropy
+  scene.traverse((mesh) => {
+    if (!(mesh instanceof T.Mesh)) return
+    for (const material of [mesh.material].flat()) {
+      for (const value of Object.values(material)) {
+        if (value instanceof T.Texture) value.anisotropy = anisotropy
+      }
+    }
+  })
   const controls = interactions(root, camera, orbit, canvas, state, toggle, changed)
   const abort = new AbortController()
   const opts = { signal: abort.signal }
@@ -130,7 +147,7 @@ export async function setupScene(
   function preset(index: number, snap = false) {
     view = index
     const { center, width, height, yaw, tilt } = views[index]
-    const fit = camera.aspect < 1 ? width * (index === 0 ? 0.78 : 0.94) : width
+    const fit = camera.aspect < 1 ? width * (index === 0 ? 0.75 : 0.94) : width
     const distance =
       Math.max(fit / camera.aspect, height) / (2 * Math.tan(T.MathUtils.degToRad(camera.fov / 2)))
     target.copy(center)
@@ -145,31 +162,25 @@ export async function setupScene(
     }
     invalidate()
   }
-  let pixelRatio = 1,
-    slowFrames = 0,
+  let slowFrames = 0,
     scaled = false
-  function resolution(ratio: number) {
-    // Composer was created at DPR 1. Size its targets once in physical pixels.
-    const width = Math.max(1, Math.floor(canvas.clientWidth * ratio))
-    const height = Math.max(1, Math.floor(canvas.clientHeight * ratio))
-    composer.setSize(width, height)
-    const bloomScale = Math.min(mobile ? 0.4 : 0.5, 800 / width)
+  function sizeBloom() {
+    const { width, height } = canvas
+    const bloomScale = Math.min(mobile ? 0.4 : 0.5, 800 / width) * (scaled ? 0.6 : 1)
     bloom.setSize(Math.max(32, width * bloomScale), Math.max(32, height * bloomScale))
   }
   function resize() {
     pendingResize = false
     const width = Math.max(1, canvas.clientWidth)
     const height = Math.max(1, canvas.clientHeight)
-    pixelRatio = Math.min(
-      window.devicePixelRatio,
-      mobile ? 1.5 : 2,
-      Math.sqrt((mobile ? 1200000 : 2100000) / (width * height)),
-    )
+    const pixelRatio = Math.min(window.devicePixelRatio, 2)
     if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio)
     renderer.setSize(width, height, false)
-    resolution(pixelRatio)
+    // The composer was created at DPR 1, so use the physical drawing buffer size.
+    composer.setSize(canvas.width, canvas.height)
     slowFrames = 0
     scaled = false
+    sizeBloom()
     room.resize(width / height)
     camera.aspect = width / height
     camera.updateProjectionMatrix()
@@ -263,16 +274,16 @@ export async function setupScene(
     camera.position.x += (offset.x * 0.012) / (view + 1)
     camera.position.y -= (offset.y * 0.009) / (view + 1)
     camera.lookAt(orbit.target)
-    // Reduce fill cost only after sustained missed frames. Ignore startup and idle gaps.
+    // Reduce only bloom after sustained missed frames. Keep the radio at full resolution.
     if (powered && !scaled && warmth === 1) {
       slowFrames = dt > 0.021 ? slowFrames + 1 : 0
       if (slowFrames === 8) {
-        resolution(Math.min(pixelRatio * 0.8, mobile ? 1 : 1.25))
         scaled = true
+        sizeBloom()
       }
     } else if (!powered && scaled) {
       scaled = false
-      resolution(pixelRatio)
+      sizeBloom()
       slowFrames = 0
     }
     composer.render(dt)

@@ -15,7 +15,6 @@ function display(root: T.Object3D, name: string, ctx: CanvasRenderingContext2D) 
   const map = new T.CanvasTexture(ctx.canvas)
   map.colorSpace = T.SRGBColorSpace
   map.flipY = root.name !== 'glb'
-  map.anisotropy = 4
   const mesh = root.getObjectByName(name) as T.Mesh<T.BufferGeometry, T.Material>
   mesh.material.dispose()
   const material = new T.MeshBasicMaterial({ map })
