@@ -167,6 +167,38 @@ function contactShadow() {
   return mesh
 }
 
+export function mobileGlow(root: T.Object3D, lamp: T.Mesh) {
+  const dial = root.getObjectByName('Dial_Backplate') as T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>
+  const c = canvas(64, 64)
+  const gradient = c.createRadialGradient(32, 32, 0, 32, 32, 32)
+  gradient.addColorStop(0, '#ffffffff')
+  gradient.addColorStop(0.3, '#ffffff66')
+  gradient.addColorStop(1, '#ffffff00')
+  c.fillStyle = gradient
+  c.fillRect(0, 0, 64, 64)
+  const halo = new T.Mesh(
+    new T.PlaneGeometry(0.038, 0.038),
+    new T.MeshBasicMaterial({
+      map: new T.CanvasTexture(c.canvas),
+      color: 0xff5017,
+      blending: T.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  )
+  halo.position.z = 0.006
+  halo.renderOrder = 4
+  lamp.add(halo)
+  return (warm: number, flicker: number) => {
+    halo.visible = warm > 0
+    halo.material.opacity = 0.68 * warm * flicker
+    // The unlit dial resets its color each frame. Boost its warm channels after drawing.
+    dial.material.color.r += 0.32 * warm
+    dial.material.color.g += 0.12 * warm
+  }
+}
+
 export function studio(scene: T.Scene, renderer: T.WebGLRenderer, mobile: boolean) {
   const background = backdrop()
   scene.background = background

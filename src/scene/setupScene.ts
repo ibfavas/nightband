@@ -5,7 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { clamp, type RadioState, type Toggle } from '../state'
-import { studio, disposeTree } from './studio'
+import { studio, disposeTree, mobileGlow } from './studio'
 import { dialCanvas, glassSheen } from './dialCanvas'
 import { interactions } from './interactions'
 import { loadRadio } from './loadRadio'
@@ -30,8 +30,8 @@ export async function setupScene(
   changed: () => void,
   read: () => Reading,
 ) {
-  const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches
-  const renderer = new T.WebGLRenderer({ canvas })
+  const mobile = window.matchMedia('(pointer: coarse)').matches || /Mobi|Android/i.test(navigator.userAgent)
+  const renderer = new T.WebGLRenderer({ canvas, antialias: mobile })
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.03
   renderer.shadowMap.enabled = true
@@ -50,38 +50,7 @@ export async function setupScene(
   orbit.maxPolarAngle = Math.PI / 2 + 0.04
   const model = loadRadio()
   const room = studio(scene, renderer, mobile)
-  // HDR renderbuffers can support fewer samples than the WebGL context maximum.
-  const gl = renderer.getContext()
-  const supported = 'getInternalformatParameter' in gl
-    ? gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES)
-    : null
-  const renderTarget = new T.WebGLRenderTarget(1, 1, {
-    type: T.HalfFloatType,
-    samples: supported?.includes(4) ? 4 : supported?.includes(2) ? 2 : 0,
-  })
-  const composer = new EffectComposer(renderer, renderTarget)
-  const bloom = new UnrealBloomPass(new T.Vector2(), 0.14, 0.27, 1.06)
-  const finish = new ShaderPass({
-    uniforms: { tDiffuse: { value: null } },
-    vertexShader: `varying vec2 vUv;
-      void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-    fragmentShader: `varying vec2 vUv;
-      uniform sampler2D tDiffuse;
-      void main() {
-        vec3 col=texture2D(tDiffuse,vUv).rgb;
-        vec2 p=vUv-.5;
-        float vignette=1.-.67*smoothstep(.06,.48,dot(p,p));
-        float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
-        gl_FragColor=vec4(max(vec3(0.),col*vignette+grain*(.0016+.016*sqrt(max(col,vec3(0.))))),1.);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-  })
-  // Apply tone mapping and sRGB in the final screen pass without a second HDR target.
-  finish.needsSwap = false
-  composer.addPass(new RenderPass(scene, camera))
-  composer.addPass(bloom)
-  composer.addPass(finish)
+  const effects = mobile ? null : desktopEffects(renderer, scene, camera)
   const root = await model
   scene.add(root)
   root.traverse((mesh) => {
@@ -117,7 +86,8 @@ export async function setupScene(
     return light
   })
   const draw = dialCanvas(root)
-  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+  const glow = mobile ? mobileGlow(root, lamp) : null
+  const anisotropy = Math.min(mobile ? 4 : 8, renderer.capabilities.getMaxAnisotropy())
   if (scene.background instanceof T.Texture) scene.background.anisotropy = anisotropy
   scene.traverse((mesh) => {
     if (!(mesh instanceof T.Mesh)) return
@@ -162,13 +132,6 @@ export async function setupScene(
     }
     invalidate()
   }
-  let slowFrames = 0,
-    scaled = false
-  function sizeBloom() {
-    const { width, height } = canvas
-    const bloomScale = Math.min(mobile ? 0.4 : 0.5, 800 / width) * (scaled ? 0.6 : 1)
-    bloom.setSize(Math.max(32, width * bloomScale), Math.max(32, height * bloomScale))
-  }
   function resize() {
     pendingResize = false
     const width = Math.max(1, canvas.clientWidth)
@@ -176,11 +139,7 @@ export async function setupScene(
     const pixelRatio = Math.min(window.devicePixelRatio, 2)
     if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio)
     renderer.setSize(width, height, false)
-    // The composer was created at DPR 1, so use the physical drawing buffer size.
-    composer.setSize(canvas.width, canvas.height)
-    slowFrames = 0
-    scaled = false
-    sizeBloom()
+    effects?.resize(canvas.width, canvas.height)
     room.resize(width / height)
     camera.aspect = width / height
     camera.updateProjectionMatrix()
@@ -266,6 +225,7 @@ export async function setupScene(
     lamp.material.emissive.setRGB(1, 0.054 * (1 - cooling), 0.002)
     lamp.material.emissiveIntensity = 0.06 + 4.8 * warm * flicker
     draw(frequency, warm, cooling, powered ? signal : undefined, now / 1000)
+    glow?.(warm, flicker)
     envelope = T.MathUtils.damp(envelope, rms, rms > envelope ? 25 : 5, dt)
     const db = 20 * Math.log10(Math.max(envelope, 0.00001) / 0.103)
     const angle = db < 0 ? -58 + 72 * Math.pow(clamp((db + 25) / 25), 2.1) : 14 + 43 * clamp(db / 4)
@@ -274,19 +234,8 @@ export async function setupScene(
     camera.position.x += (offset.x * 0.012) / (view + 1)
     camera.position.y -= (offset.y * 0.009) / (view + 1)
     camera.lookAt(orbit.target)
-    // Reduce only bloom after sustained missed frames. Keep the radio at full resolution.
-    if (powered && !scaled && warmth === 1) {
-      slowFrames = dt > 0.021 ? slowFrames + 1 : 0
-      if (slowFrames === 8) {
-        scaled = true
-        sizeBloom()
-      }
-    } else if (!powered && scaled) {
-      scaled = false
-      sizeBloom()
-      slowFrames = 0
-    }
-    composer.render(dt)
+    if (effects) effects.render(dt, powered, warmth)
+    else renderer.render(scene, camera)
     camera.position.copy(original)
     camera.lookAt(orbit.target)
     if (
@@ -313,12 +262,81 @@ export async function setupScene(
       orbit.dispose()
       disposeTree(scene)
       room.dispose()
+      effects?.dispose()
+      renderer.dispose()
+      renderer.forceContextLoss()
+    },
+  }
+}
+
+function desktopEffects(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.Camera) {
+  // HDR renderbuffers can support fewer samples than the WebGL context maximum.
+  const gl = renderer.getContext()
+  const supported = 'getInternalformatParameter' in gl
+    ? gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES)
+    : null
+  const renderTarget = new T.WebGLRenderTarget(1, 1, {
+    type: T.HalfFloatType,
+    samples: supported?.includes(4) ? 4 : supported?.includes(2) ? 2 : 0,
+  })
+  const composer = new EffectComposer(renderer, renderTarget)
+  const bloom = new UnrealBloomPass(new T.Vector2(), 0.14, 0.27, 1.06)
+  const finish = new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: `varying vec2 vUv;
+      void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `varying vec2 vUv;
+      uniform sampler2D tDiffuse;
+      void main() {
+        vec3 col=texture2D(tDiffuse,vUv).rgb;
+        vec2 p=vUv-.5;
+        float vignette=1.-.67*smoothstep(.06,.48,dot(p,p));
+        float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
+        gl_FragColor=vec4(max(vec3(0.),col*vignette+grain*(.0016+.016*sqrt(max(col,vec3(0.))))),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  })
+  // Apply tone mapping and sRGB in the final screen pass without a second HDR target.
+  finish.needsSwap = false
+  composer.addPass(new RenderPass(scene, camera))
+  composer.addPass(bloom)
+  composer.addPass(finish)
+  let slowFrames = 0,
+    scaled = false
+  function sizeBloom() {
+    const { width, height } = renderer.domElement
+    const bloomScale = Math.min(0.5, 800 / width) * (scaled ? 0.6 : 1)
+    bloom.setSize(Math.max(32, width * bloomScale), Math.max(32, height * bloomScale))
+  }
+  return {
+    resize(width: number, height: number) {
+      // The composer was created at DPR 1, so use the physical drawing buffer size.
+      composer.setSize(width, height)
+      slowFrames = 0
+      scaled = false
+      sizeBloom()
+    },
+    render(dt: number, powered: boolean, warmth: number) {
+      // Reduce only bloom after sustained missed frames. Keep the radio at full resolution.
+      if (powered && !scaled && warmth === 1) {
+        slowFrames = dt > 0.021 ? slowFrames + 1 : 0
+        if (slowFrames === 8) {
+          scaled = true
+          sizeBloom()
+        }
+      } else if (!powered && scaled) {
+        scaled = false
+        sizeBloom()
+        slowFrames = 0
+      }
+      composer.render(dt)
+    },
+    dispose() {
       for (const pass of composer.passes) pass.dispose()
       // r187 leaves this pass's extraction shader out of its dispose method.
       bloom.materialHighPassFilter.dispose()
       composer.dispose()
-      renderer.dispose()
-      renderer.forceContextLoss()
     },
   }
 }
