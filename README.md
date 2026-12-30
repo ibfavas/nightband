@@ -62,11 +62,11 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. To test the production build under the Pages path, run
+Open the URL printed by Vite. To preview the production build locally, run
 
 ```sh
 npm run build
-npm run preview -- --base /nightband/
+npm run preview
 ```
 
 ## Regenerate the Blender asset
@@ -79,9 +79,11 @@ blender --background --python blender/build_nightband.py
 
 This replaces [the Blender scene](./blender/nightband_scene.blend) and [the GLB](./public/models/nightband.glb). Reload the app and evaluate `document.querySelector('#radio').dataset.model` in DevTools. The exported model returns `"glb"`. If the model or decoder fails to load, the procedural version returns `"fallback"`.
 
-## GitHub Pages
+## Cloudflare Pages
 
-Commit the GLB directly to Git without LFS. The [workflow](./.github/workflows/deploy.yml) builds and publishes `dist/` on pushes to `main` or a manual run. Blender only runs locally.
+In **Cloudflare Dashboard → Workers & Pages → Pages**, connect the GitHub repo and set `main` as the production branch. Use these build settings.
 
-After the first push, set **Settings → Pages → Source: GitHub Actions**.<br>
-If the first run finished before you changed the setting, run **Deploy NightBand to Pages** again from Actions.
+- **Build command** `npm run build`
+- **Build output directory** `dist`
+
+Commit the GLB directly to Git without LFS. Blender only runs locally. If you replace the model, give it a new URL so browsers fetch it instead of using the cached copy.
